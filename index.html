@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Stride & Reflect</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0F172A; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback } = React;
+
+APPEOF
+
+echo "
+
+// ─── CONFIG ──────────────────────────────────────────────────────────────────
+// ✅ Client secret lives securely in Pipedream — not here.
+// Paste your Pipedream endpoint URL below after setup:
+const STRAVA_CLIENT_ID = "26170";
+const BACKEND_URL = "https://stride-reflect-backend.onrender.com"; // ← paste your Pipedream URL here
+const STRAVA_REDIRECT_URI = typeof window !== "undefined" ? window.location.href.split("?")[0] : "";
+const STRAVA_SCOPE = "activity:read_all";
+
+const SPORT_EMOJI = {
+  Run: "🏃", Ride: "🚴", Swim: "🏊", Walk: "🚶", Hike: "🥾",
+  WeightTraining: "🏋️", Yoga: "🧘", Workout: "💪", VirtualRide: "🚴",
+  VirtualRun: "🏃", EBikeRide: "⚡", Rowing: "🚣", Kayaking: "🛶",
+  Soccer: "⚽", Tennis: "🎾", Surfing: "🏄", Skiing: "⛷️", Snowboard: "🏂",
+};
+const MOOD_TAGS = ["😤 Crushed it","😊 Felt great","😐 Solid effort","😓 Tough day","🔥 In the zone","💤 Low energy"];
+const REFLECT_PROMPTS = [
+  "How did your body feel during this session?",
+  "What went well, and what would you do differently?",
+  "Rate your energy (1–10) — what drove that number?",
+  "What's one thing you're proud of from this activity?",
+  "How are you feeling emotionally right now, post-workout?",
+];
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+function fmtDist(m) { return m >= 1000 ? (m / 1000).toFixed(2) + " km" : m + " m"; }
+function fmtTime(s) {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${String(sec).padStart(2, "0")}s`;
+}
+function fmtDate(iso) {
+  const d = new Date(iso), now = new Date();
+  const diff = Math.floor((now - d) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  if (diff < 7) return `${diff} days ago`;
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+function fmtPace(mps, type) {
+  if (!mps || mps === 0) return "—";
+  if (type === "Ride" || type === "VirtualRide" || type === "EBikeRide") {
+    return (mps * 3.6).toFixed(1) + " km/h";
+  }
+  const secPerKm = 1000 / mps;
+  const m = Math.floor(secPerKm / 60), s = Math.round(secPerKm % 60);
+  return `${m}:${String(s).padStart(2, "0")}/km`;
+}
+
+// ─── SVG LOGO ─────────────────────────────────────────────────────────────────
+function Logo({ size = 48 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="50" cy="50" r="50" fill="#2563EB" />
+      <g transform="translate(50,50)">
+        <circle cx="4" cy="-22" r="5" fill="white" />
+        <path d="M4 -17 L2 -4" stroke="white" strokeWidth="3" strokeLinecap="round"/>
+        <path d="M2 -13 L-8 -7" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+        <path d="M2 -13 L10 -9" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+        <path d="M2 -4 L-6 6" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+        <path d="M2 -4 L8 5" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+        <path d="M-6 6 L-10 6" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+        <path d="M8 5 L13 8" stroke="white" strokeWidth="2.5" strokeLinecap="round"/>
+      </g>
+      <text x="50" y="88" textAnchor="middle" fill="white" fontSize="8" fontWeight="700" fontFamily="system-ui, sans-serif" letterSpacing="1">STRIDE & REFLECT</text>
+    </svg>
+  );
+}
+
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const SOUNDS = [
+  { id: "rain", label: "Rain", emoji: "🌧️" },
+  { id: "forest", label: "Forest", emoji: "🌲" },
+  { id: "waves", label: "Ocean", emoji: "🌊" },
+  { id: "fire", label: "Fire", emoji: "🔥" },
+];
+const BREATH_PHASES = [
+  { label: "Inhale", duration: 4, color: "#3B82F6" },
+  { label: "Hold",   duration: 4, color: "#8B5CF6" },
+  { label: "Exhale", duration: 6, color: "#06B6D4" },
+  { label: "Rest",   duration: 2, color: "#10B981" },
+];
+const JOURNAL_PROMPTS = [
+  "How did your body feel during today's workout?",
+  "What went well, and what would you change?",
+  "Rate your energy level (1–10) and describe why.",
+  "What's one thing you're proud of from today's session?",
+  "How are you feeling emotionally right now, post-workout?",
+];
+const TABS = [
+  { id: "breathe",   label: "Breathe",  emoji: "🌿" },
+  { id: "sounds",    label: "Sounds",   emoji: "🌊" },
+  { id: "journal",   label: "Journal",  emoji: "📓" },
+  { id: "progress",  label: "Progress", emoji: "🏃" },
+  { id: "community", label: "Community",emoji: "💬" },
+];
+const COMMUNITY_POSTS = [
+  { id: 1, user: "Sophie K.", avatar: "SK", text: "Hit a new 5K PB today! 22:14 🎉 Breathwork after helped so much with recovery.", likes: 14, replies: 3, time: "2h ago" },
+  { id: 2, user: "Marcus T.", avatar: "MT", text: "Anyone else find the box breathing after long runs game-changing? Week 3 and sleep is so much better.", likes: 9, replies: 5, time: "5h ago" },
+  { id: 3, user: "Anika R.", avatar: "AR", text: "Strava sync worked perfectly 👌 Love seeing my zones pulled in automatically before journaling.", likes: 21, replies: 7, time: "1d ago" },
+];
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// MAIN APP
+// ═══════════════════════════════════════════════════════════════════════════════
+function App() {
+  const [tab, setTab] = useState("breathe");
+  const [streak, setStreak] = useState(4);
+  const [completedTasks, setCompletedTasks] = useState({
+    breathe: false, sounds: false, journal: false, progress: false, community: false,
+  });
+  const [showStreakCelebration, setShowStreakCelebration] = useState(false);
+  const [selectedActivity, setSelectedActivity] = useState(null);
+
+  // Strava state
+  const [stravaToken, setStravaToken]       = useState(null);   // access token
+  const [stravaAthlete, setStravaAthlete]   = useState(null);   // athlete profile
+  const [stravaActivities, setStravaActivities] = useState([]); // real activities
+  const [stravaLoading, setStravaLoading]   = useState(false);
+  const [stravaError, setStravaError]       = useState(null);
+
+  const allDone = Object.values(completedTasks).every(Boolean);
+  useEffect(() => {
+    if (allDone) { setStreak(s => s + 1); setShowStreakCelebration(true); }
+  }, [allDone]);
+
+  function markDone(id) { setCompletedTasks(p => ({ ...p, [id]: true })); }
+  const completedCount = Object.values(completedTasks).filter(Boolean).length;
+
+  // ── Handle OAuth callback ────────────────────────────────────────────────────
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const error = params.get("error");
+
+    if (error) {
+      setStravaError("Strava authorisation was denied.");
+      window.history.replaceState({}, "", window.location.pathname);
+      return;
+    }
+
+    if (code && !stravaToken) {
+      setStravaLoading(true);
+      setStravaError(null);
+      // Clean URL immediately so a refresh doesn't re-exchange
+      window.history.replaceState({}, "", window.location.pathname);
+
+      // 🔒 Token exchange goes to YOUR backend — secret never exposed in browser
+      fetch(`${BACKEND_URL}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      })
+        .then(r => r.json())
+        .then(data => {
+          if (data.errors || !data.access_token) {
+            throw new Error(data.message || "Token exchange failed");
+          }
+          setStravaToken(data.access_token);
+          setStravaAthlete(data.athlete);
+          return fetchActivities(data.access_token);
+        })
+        .catch(e => setStravaError(e.message))
+        .finally(() => setStravaLoading(false));
+    }
+  }, []);
+
+  async function fetchActivities(token) {
+    const res = await fetch(
+      "https://www.strava.com/api/v3/athlete/activities?per_page=10",
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) throw new Error("Could not fetch activities");
+    const data = await res.json();
+    setStravaActivities(data);
+  }
+
+  function stravaConnect() {
+    const url =
+      `https://www.strava.com/oauth/authorize` +
+      `?client_id=${STRAVA_CLIENT_ID}` +
+      `&redirect_uri=${encodeURIComponent(STRAVA_REDIRECT_URI)}` +
+      `&response_type=code` +
+      `&approval_prompt=auto` +
+      `&scope=${STRAVA_SCOPE}`;
+    window.location.href = url;
+  }
+
+  function stravaDisconnect() {
+    setStravaToken(null);
+    setStravaAthlete(null);
+    setStravaActivities([]);
+    setStravaError(null);
+  }
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#0F172A", color: "#F8FAFC", fontFamily: "'Inter', system-ui, sans-serif", display: "flex", flexDirection: "column", maxWidth: 430, margin: "0 auto" }}>
+
+      {/* ── Header ── */}
+      <div style={{ padding: "20px 20px 12px", display: "flex", alignItems: "center", gap: 12, borderBottom: "1px solid #1E293B" }}>
+        <Logo size={44} />
+        <div>
+          <div style={{ fontWeight: 800, fontSize: 18, letterSpacing: "-0.3px" }}>Stride <span style={{ color: "#3B82F6" }}>&</span> Reflect</div>
+          <div style={{ fontSize: 11, color: "#64748B", marginTop: 1 }}>Post-workout recovery & reflection</div>
+        </div>
+        <div style={{ marginLeft: "auto", display: "flex", flexDirection: "column", alignItems: "center" }}>
+          <div style={{ fontSize: 22 }}>🔥</div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: "#F97316" }}>{streak} day{streak !== 1 ? "s" : ""}</div>
+        </div>
+      </div>
+
+      {/* ── Progress bar ── */}
+      <div style={{ padding: "12px 20px 0" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+          <span style={{ fontSize: 12, color: "#94A3B8" }}>Today's reset</span>
+          <span style={{ fontSize: 12, color: "#3B82F6", fontWeight: 600 }}>{completedCount}/5 done</span>
+        </div>
+        <div style={{ background: "#1E293B", borderRadius: 8, height: 8 }}>
+          <div style={{ background: "linear-gradient(90deg, #2563EB, #06B6D4)", borderRadius: 8, height: 8, width: `${(completedCount / 5) * 100}%`, transition: "width 0.5s ease" }} />
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
+          {TABS.map(t => (
+            <div key={t.id} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+              <div style={{ width: 24, height: 24, borderRadius: "50%", background: completedTasks[t.id] ? "#2563EB" : "#1E293B", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, transition: "background 0.3s" }}>
+                {completedTasks[t.id] ? "✓" : t.emoji}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Streak celebration ── */}
+      {showStreakCelebration && (
+        <div style={{ margin: "12px 20px 0", background: "linear-gradient(135deg, #1D4ED8, #0E7490)", borderRadius: 14, padding: "16px 20px", position: "relative" }}>
+          <button onClick={() => setShowStreakCelebration(false)} style={{ position: "absolute", top: 10, right: 14, background: "none", border: "none", color: "white", fontSize: 16, cursor: "pointer" }}>×</button>
+          <div style={{ fontSize: 28, marginBottom: 4 }}>🎉</div>
+          <div style={{ fontWeight: 800, fontSize: 16 }}>Daily reset complete!</div>
+          <div style={{ fontSize: 13, color: "#BAE6FD", marginTop: 4 }}>You've completed all 5 tasks. Your streak is now <strong>{streak} days</strong> — keep showing up for yourself!</div>
+        </div>
+      )}
+
+      {/* ── Tab bar ── */}
+      <div style={{ display: "flex", padding: "16px 12px 0", gap: 6 }}>
+        {TABS.map(t => (
+          <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, minWidth: 0, padding: "8px 4px", borderRadius: 10, border: "none", cursor: "pointer", background: tab === t.id ? "#2563EB" : "#1E293B", color: tab === t.id ? "white" : "#94A3B8", fontSize: 10, fontWeight: 600, display: "flex", flexDirection: "column", alignItems: "center", gap: 3, transition: "all 0.2s", position: "relative" }}>
+            <span style={{ fontSize: 18 }}>{t.emoji}</span>
+            {t.label}
+            {completedTasks[t.id] && <span style={{ position: "absolute", top: 4, right: 4, width: 8, height: 8, background: "#10B981", borderRadius: "50%" }} />}
+          </button>
+        ))}
+      </div>
+
+      {/* ── Content ── */}
+      <div style={{ flex: 1, padding: "20px 20px 100px" }}>
+        {tab === "breathe"   && <BreatheTab onComplete={() => markDone("breathe")} done={completedTasks.breathe} />}
+        {tab === "sounds"    && <SoundsTab onComplete={() => markDone("sounds")} done={completedTasks.sounds} />}
+        {tab === "journal"   && <JournalTab onComplete={() => markDone("journal")} done={completedTasks.journal} selectedActivity={selectedActivity} />}
+        {tab === "progress"  && (
+          <ProgressTab
+            onComplete={() => markDone("progress")}
+            done={completedTasks.progress}
+            stravaToken={stravaToken}
+            stravaAthlete={stravaAthlete}
+            stravaActivities={stravaActivities}
+            stravaLoading={stravaLoading}
+            stravaError={stravaError}
+            onConnect={stravaConnect}
+            onDisconnect={stravaDisconnect}
+            onSelectActivity={a => { setSelectedActivity(a); setTab("journal"); }}
+          />
+        )}
+        {tab === "community" && <CommunityTab onComplete={() => markDone("community")} done={completedTasks.community} />}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BREATHE TAB
+// ═══════════════════════════════════════════════════════════════════════════════
+function BreatheTab({ onComplete, done }) {
+  const [phase, setPhase] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [cycles, setCycles] = useState(0);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => {
+      setSeconds(s => {
+        const next = s + 1;
+        let acc = 0;
+        for (let i = 0; i < BREATH_PHASES.length; i++) {
+          acc += BREATH_PHASES[i].duration;
+          if (next < acc) { setPhase(i); return next; }
+        }
+        setCycles(c => { const nc = c + 1; if (nc >= 5 && !done) onComplete(); return nc; });
+        setPhase(0); return 0;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+
+  const curr = BREATH_PHASES[phase];
+  let phaseElapsed = seconds;
+  for (let i = 0; i < phase; i++) phaseElapsed -= BREATH_PHASES[i].duration;
+  const pct = Math.min(phaseElapsed / curr.duration, 1);
+  const scale = curr.label === "Inhale" ? 0.6 + pct * 0.4 : curr.label === "Exhale" ? 1 - pct * 0.4 : curr.label === "Hold" ? 1 : 0.6;
+
+  return (
+    <div style={{ textAlign: "center" }}>
+      <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 4 }}>Breathe & Reset</h2>
+      <p style={{ fontSize: 13, color: "#94A3B8", marginBottom: 28 }}>Box breathing · 5 cycles to complete</p>
+      <div style={{ position: "relative", width: 200, height: 200, margin: "0 auto 24px" }}>
+        <div style={{ position: "absolute", inset: 0, borderRadius: "50%", background: curr.color + "22", transform: `scale(${scale + 0.2})`, transition: "all 1s ease", filter: "blur(20px)" }} />
+        <div style={{ position: "absolute", inset: 20, borderRadius: "50%", background: `linear-gradient(135deg, ${curr.color}44, ${curr.color}88)`, border: `2px solid ${curr.color}66`, transform: `scale(${scale})`, transition: "all 1s ease", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div>
+            <div style={{ fontSize: 26, fontWeight: 800, color: curr.color }}>{curr.label}</div>
+            <div style={{ fontSize: 13, color: "#94A3B8" }}>{curr.duration - phaseElapsed}s</div>
+          </div>
+        </div>
+      </div>
+      <div style={{ display: "flex", justifyContent: "center", gap: 8, marginBottom: 24 }}>
+        {BREATH_PHASES.map((p, i) => (
+          <div key={p.label} style={{ textAlign: "center", opacity: i === phase ? 1 : 0.3 }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: p.color, margin: "0 auto 4px" }} />
+            <div style={{ fontSize: 10, color: "#64748B" }}>{p.label}<br />{p.duration}s</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ marginBottom: 20, fontSize: 13, color: "#64748B" }}>Cycles: <strong style={{ color: "#3B82F6" }}>{cycles}/5</strong></div>
+      <button onClick={() => setRunning(r => !r)} style={{ background: running ? "#1E293B" : "linear-gradient(135deg, #2563EB, #0891B2)", color: "white", border: "none", borderRadius: 14, padding: "14px 40px", fontWeight: 700, fontSize: 16, cursor: "pointer" }}>
+        {running ? "⏸ Pause" : "▶ Start"}
+      </button>
+      {done && <div style={{ marginTop: 16, color: "#10B981", fontSize: 13, fontWeight: 600 }}>✓ Completed today</div>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SOUNDS TAB
+// ═══════════════════════════════════════════════════════════════════════════════
+function SoundsTab({ onComplete, done }) {
+  const [active, setActive] = useState(null);
+  const [timer, setTimer] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => setTimer(s => { if (s >= 59 && !done) onComplete(); return s + 1; }), 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  return (
+    <div>
+      <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 4 }}>Nature Sounds</h2>
+      <p style={{ fontSize: 13, color: "#94A3B8", marginBottom: 20 }}>Ambient audio for calm and focus</p>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 20 }}>
+        {SOUNDS.map(s => (
+          <button key={s.id} onClick={() => setActive(a => a === s.id ? null : s.id)} style={{ background: active === s.id ? "linear-gradient(135deg, #1D4ED8, #0E7490)" : "#1E293B", border: active === s.id ? "1px solid #3B82F6" : "1px solid #334155", borderRadius: 14, padding: "20px 12px", cursor: "pointer", color: "white", textAlign: "center", transition: "all 0.2s" }}>
+            <div style={{ fontSize: 36, marginBottom: 8 }}>{s.emoji}</div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>{s.label}</div>
+            {active === s.id && <div style={{ fontSize: 11, color: "#BAE6FD", marginTop: 4 }}>● Playing</div>}
+          </button>
+        ))}
+      </div>
+      {active && (
+        <div style={{ background: "#1E293B", borderRadius: 14, padding: "16px 20px", textAlign: "center" }}>
+          <div style={{ fontSize: 13, color: "#94A3B8", marginBottom: 4 }}>Listening time</div>
+          <div style={{ fontSize: 32, fontWeight: 800, color: "#3B82F6" }}>
+            {String(Math.floor(timer / 60)).padStart(2, "0")}:{String(timer % 60).padStart(2, "0")}
+          </div>
+          <div style={{ fontSize: 11, color: "#64748B", marginTop: 4 }}>1 min to complete this task</div>
+        </div>
+      )}
+      {done && <div style={{ marginTop: 12, color: "#10B981", fontSize: 13, fontWeight: 600, textAlign: "center" }}>✓ Completed today</div>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// JOURNAL TAB
+// ═══════════════════════════════════════════════════════════════════════════════
+function JournalTab({ onComplete, done, selectedActivity }) {
+  const [prompt, setPrompt] = useState(0);
+  const [entry, setEntry] = useState("");
+  const [saved, setSaved] = useState(false);
+  function save() { if (entry.trim().length < 20) return; setSaved(true); if (!done) onComplete(); }
+  return (
+    <div>
+      <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 4 }}>Post-Workout Journal</h2>
+      <p style={{ fontSize: 13, color: "#94A3B8", marginBottom: 16 }}>Reflect on your session</p>
+      {selectedActivity && (
+        <div style={{ background: "#1E293B", borderRadius: 12, padding: "12px 16px", marginBottom: 16, borderLeft: "3px solid #FC4C02" }}>
+          <div style={{ fontSize: 11, color: "#FC4C02", fontWeight: 600, marginBottom: 4 }}>🟠 Reflecting on Strava activity</div>
+          <div style={{ fontWeight: 700 }}>{selectedActivity.name}</div>
+          <div style={{ fontSize: 12, color: "#94A3B8", marginTop: 2 }}>
+            {fmtDist(selectedActivity.distance)} · {fmtTime(selectedActivity.moving_time)} · {fmtPace(selectedActivity.average_speed, selectedActivity.type)}
+            {selectedActivity.average_heartrate ? ` · ❤️ ${Math.round(selectedActivity.average_heartrate)} bpm` : ""}
+          </div>
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 6, marginBottom: 16, overflowX: "auto", paddingBottom: 4 }}>
+        {JOURNAL_PROMPTS.map((_, i) => (
+          <button key={i} onClick={() => setPrompt(i)} style={{ flexShrink: 0, padding: "6px 14px", borderRadius: 20, border: "none", background: prompt === i ? "#2563EB" : "#1E293B", color: prompt === i ? "white" : "#94A3B8", fontSize: 12, cursor: "pointer" }}>{i + 1}</button>
+        ))}
+      </div>
+      <div style={{ background: "#1E293B", borderRadius: 14, padding: "16px", marginBottom: 16 }}>
+        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, lineHeight: 1.5, color: "#E2E8F0" }}>"{JOURNAL_PROMPTS[prompt]}"</div>
+        <textarea value={entry} onChange={e => setEntry(e.target.value)} placeholder="Write freely — no judgement here..." style={{ width: "100%", minHeight: 120, background: "#0F172A", border: "1px solid #334155", borderRadius: 10, padding: "12px", color: "#F8FAFC", fontSize: 14, resize: "none", lineHeight: 1.6, boxSizing: "border-box" }} />
+        <div style={{ fontSize: 11, color: "#475569", marginTop: 6 }}>{entry.length} characters</div>
+      </div>
+      {saved ? (
+        <div style={{ background: "#064E3B", borderRadius: 12, padding: "14px 20px", textAlign: "center", color: "#34D399" }}>✓ Entry saved — well reflected!</div>
+      ) : (
+        <button onClick={save} disabled={entry.trim().length < 20} style={{ width: "100%", padding: "14px", background: entry.trim().length >= 20 ? "linear-gradient(135deg, #2563EB, #0891B2)" : "#1E293B", border: "none", borderRadius: 14, color: entry.trim().length >= 20 ? "white" : "#475569", fontWeight: 700, fontSize: 15, cursor: entry.trim().length >= 20 ? "pointer" : "not-allowed" }}>
+          Save Entry
+        </button>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PROGRESS TAB — Real Strava OAuth
+// ═══════════════════════════════════════════════════════════════════════════════
+function ProgressTab({ onComplete, done, stravaToken, stravaAthlete, stravaActivities, stravaLoading, stravaError, onConnect, onDisconnect, onSelectActivity }) {
+  const [moodTags, setMoodTags] = useState({});
+  const isConnected = !!stravaToken;
+
+  useEffect(() => {
+    if (isConnected && !done) onComplete();
+  }, [isConnected]);
+
+  function toggleMood(actId, mood) {
+    setMoodTags(prev => ({ ...prev, [actId]: prev[actId] === mood ? null : mood }));
+  }
+
+  return (
+    <div>
+      <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 4 }}>Progress Log</h2>
+      <p style={{ fontSize: 13, color: "#94A3B8", marginBottom: 20 }}>Your real training data from Strava</p>
+
+      {/* ── Connect / Profile card ── */}
+      {!isConnected ? (
+        <div style={{ background: "#1E293B", borderRadius: 16, padding: "28px 20px", textAlign: "center", marginBottom: 20, border: "1px solid #334155" }}>
+          {stravaLoading ? (
+            <>
+              <div style={{ fontSize: 36, marginBottom: 12 }}>⏳</div>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>Connecting to Strava…</div>
+              <div style={{ fontSize: 13, color: "#64748B" }}>Exchanging tokens, please wait</div>
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: 48, marginBottom: 12 }}>🟠</div>
+              <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 6 }}>Connect Strava</div>
+              <div style={{ fontSize: 13, color: "#94A3B8", marginBottom: 20, lineHeight: 1.6 }}>
+                Link your Strava account to pull in real activities, then add a mood tag and reflection to each one.
+              </div>
+              {stravaError && (
+                <div style={{ background: "#450A0A", borderRadius: 10, padding: "10px 14px", fontSize: 13, color: "#FCA5A5", marginBottom: 16 }}>
+                  ⚠️ {stravaError}
+                </div>
+              )}
+              <button onClick={onConnect} style={{ background: "#FC4C02", border: "none", borderRadius: 12, padding: "14px 32px", color: "white", fontWeight: 800, fontSize: 15, cursor: "pointer", letterSpacing: 0.3 }}>
+                Connect with Strava
+              </button>
+              <div style={{ fontSize: 11, color: "#475569", marginTop: 12 }}>You'll be redirected to Strava to authorise</div>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Connected athlete badge */}
+          <div style={{ background: "#431407", border: "1px solid #FC4C02", borderRadius: 14, padding: "14px 16px", marginBottom: 20, display: "flex", alignItems: "center", gap: 12 }}>
+            {stravaAthlete?.profile_medium ? (
+              <img src={stravaAthlete.profile_medium} alt="avatar" style={{ width: 40, height: 40, borderRadius: "50%", objectFit: "cover" }} />
+            ) : (
+              <div style={{ width: 40, height: 40, borderRadius: "50%", background: "#FC4C02", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 16 }}>
+                {stravaAthlete ? (stravaAthlete.firstname?.[0] || "S") : "S"}
+              </div>
+            )}
+            <div style={{ flex: 1 }}>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>
+                {stravaAthlete ? `${stravaAthlete.firstname} ${stravaAthlete.lastname}` : "Strava Athlete"}
+              </div>
+              <div style={{ fontSize: 11, color: "#FB923C" }}>✓ Connected · {stravaActivities.length} activities loaded</div>
+            </div>
+            <button onClick={onDisconnect} style={{ background: "none", border: "1px solid #7C2D12", borderRadius: 8, padding: "5px 12px", color: "#FB923C", fontSize: 11, cursor: "pointer", fontWeight: 600 }}>
+              Disconnect
+            </button>
+          </div>
+
+          {/* Activity list */}
+          {stravaActivities.length === 0 ? (
+            <div style={{ background: "#1E293B", borderRadius: 14, padding: "24px", textAlign: "center", color: "#64748B" }}>
+              <div style={{ fontSize: 36, marginBottom: 8 }}>🏃</div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>No recent activities</div>
+              <div style={{ fontSize: 13 }}>Complete a workout on Strava and it'll appear here</div>
+            </div>
+          ) : (
+            <>
+              <div style={{ fontSize: 12, color: "#64748B", marginBottom: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: 1 }}>Recent Activities</div>
+              {stravaActivities.map(a => {
+                const emoji = SPORT_EMOJI[a.type] || "🏅";
+                const activeMood = moodTags[a.id];
+                return (
+                  <div key={a.id} style={{ background: "#1E293B", borderRadius: 14, padding: "16px", marginBottom: 14, border: "1px solid #334155" }}>
+                    {/* Top row */}
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 2 }}>{emoji} {a.name}</div>
+                        <div style={{ fontSize: 11, color: "#64748B" }}>{fmtDate(a.start_date_local)} · {a.type}</div>
+                      </div>
+                    </div>
+
+                    {/* Stats grid */}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginBottom: 12 }}>
+                      {[
+                        ["📏", fmtDist(a.distance)],
+                        ["⏱", fmtTime(a.moving_time)],
+                        ["⚡", fmtPace(a.average_speed, a.type)],
+                        ...(a.average_heartrate ? [["❤️", `${Math.round(a.average_heartrate)} bpm`]] : []),
+                        ...(a.total_elevation_gain ? [["⛰️", `${Math.round(a.total_elevation_gain)}m elev`]] : []),
+                        ...(a.calories ? [["🔥", `${a.calories} kcal`]] : []),
+                      ].map(([icon, val]) => (
+                        <div key={icon} style={{ background: "#0F172A", borderRadius: 8, padding: "8px 6px", textAlign: "center" }}>
+                          <div style={{ fontSize: 14 }}>{icon}</div>
+                          <div style={{ fontSize: 11, color: "#94A3B8", marginTop: 2 }}>{val}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Mood tags */}
+                    <div style={{ marginBottom: 10 }}>
+                      <div style={{ fontSize: 11, color: "#64748B", marginBottom: 6 }}>How did it feel?</div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                        {MOOD_TAGS.map(m => (
+                          <button key={m} onClick={() => toggleMood(a.id, m)} style={{ padding: "4px 10px", borderRadius: 20, border: "none", background: activeMood === m ? "#2563EB" : "#0F172A", color: activeMood === m ? "white" : "#94A3B8", fontSize: 11, cursor: "pointer", transition: "all 0.15s" }}>
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Reflect CTA */}
+                    <button onClick={() => onSelectActivity(a)} style={{ width: "100%", background: "linear-gradient(135deg, #1D4ED8, #0E7490)", border: "none", borderRadius: 10, padding: "10px", color: "white", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+                      📓 Reflect on this activity →
+                    </button>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </>
+      )}
+
+      {done && <div style={{ marginTop: 12, color: "#10B981", fontSize: 13, fontWeight: 600, textAlign: "center" }}>✓ Completed today</div>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// COMMUNITY TAB
+// ═══════════════════════════════════════════════════════════════════════════════
+function CommunityTab({ onComplete, done }) {
+  const [posts, setPosts] = useState(COMMUNITY_POSTS);
+  const [draft, setDraft] = useState("");
+  function post() {
+    if (!draft.trim()) return;
+    setPosts(p => [{ id: Date.now(), user: "You", avatar: "YO", text: draft, likes: 0, replies: 0, time: "Just now" }, ...p]);
+    setDraft(""); if (!done) onComplete();
+  }
+  return (
+    <div>
+      <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 4 }}>Community</h2>
+      <p style={{ fontSize: 13, color: "#94A3B8", marginBottom: 16 }}>Ask, share, connect</p>
+      <div style={{ background: "#1E293B", borderRadius: 14, padding: "14px", marginBottom: 20 }}>
+        <textarea value={draft} onChange={e => setDraft(e.target.value)} placeholder="Share a win, ask a question, or drop some wisdom..." style={{ width: "100%", minHeight: 80, background: "#0F172A", border: "1px solid #334155", borderRadius: 10, padding: "10px 12px", color: "#F8FAFC", fontSize: 14, resize: "none", boxSizing: "border-box" }} />
+        <button onClick={post} disabled={!draft.trim()} style={{ marginTop: 10, background: draft.trim() ? "linear-gradient(135deg, #2563EB, #0891B2)" : "#334155", border: "none", borderRadius: 10, padding: "10px 20px", color: "white", fontWeight: 700, fontSize: 14, cursor: draft.trim() ? "pointer" : "not-allowed", float: "right" }}>Post</button>
+        <div style={{ clear: "both" }} />
+      </div>
+      {posts.map(p => (
+        <div key={p.id} style={{ background: "#1E293B", borderRadius: 14, padding: "14px 16px", marginBottom: 12 }}>
+          <div style={{ display: "flex", gap: 10, marginBottom: 8 }}>
+            <div style={{ width: 36, height: 36, borderRadius: "50%", background: "#2563EB", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>{p.avatar}</div>
+            <div><div style={{ fontWeight: 700, fontSize: 13 }}>{p.user}</div><div style={{ fontSize: 11, color: "#64748B" }}>{p.time}</div></div>
+          </div>
+          <div style={{ fontSize: 14, lineHeight: 1.6, color: "#CBD5E1", marginBottom: 10 }}>{p.text}</div>
+          <div style={{ display: "flex", gap: 16, fontSize: 12, color: "#475569" }}><span>👍 {p.likes}</span><span>💬 {p.replies} replies</span></div>
+        </div>
+      ))}
+      {done && <div style={{ marginTop: 4, color: "#10B981", fontSize: 13, fontWeight: 600, textAlign: "center" }}>✓ Completed today</div>}
+    </div>
+  );
+}" >> /mnt/user-data/outputs/stride-reflect-standalone.html
+
+cat >> /mnt/user-data/outputs/stride-reflect-standalone.html << HTMLEOF2
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
+HTMLEOF2
+
+echo "Done - file size:"
+wc -c /mnt/user-data/outputs/stride-reflect-standalone.html
